@@ -70,6 +70,7 @@ The finished video still has to fit in RAM. 10 seconds at 1440x2560 (240 frames)
 
 - **`scale`**: downscales the finished video to save RAM and disk space. 0.5 halves the width and height. **The value = 1.000 bypasses the downscale.**
 - **`method`**: the scaling algorithm used for the downscale. 
+- **`low_ram`**: turn it on for long or high-resolution videos that fill your RAM. Finished frames wait in a temporary file on your SSD instead of in RAM. The result is identical, only slightly slower. It needs about 64 GB of free disk space per minute of video at 1440x2560 and 24 fps, and the file is deleted automatically. The source video still stays in RAM.
 
 ## Credits and licence
 

@@ -1,5 +1,9 @@
 """RelayVSR Flash decode + downscale in one node: frame by frame on the GPU, only the finished small frame goes to RAM.
 The mode comes with the latent of RelayVSR Plus Conditioning; a latent without one is decoded in fast mode."""
+import mmap
+import os
+import shutil
+import tempfile
 import time
 
 import torch
@@ -63,7 +67,11 @@ class RelayVSRPlusDecode:
                 "method": (["bicubic_antialias", "area", "bilinear_antialias", *METHODS], {"default": "spline36", "tooltip": "Scaling algorithm for the downscale. Not used at scale 1."}),
                 "resize_device": (["cuda", "cpu"], {"default": "cuda", "tooltip": "Where the video is made smaller. Not used at scale 1."}),
             },
-            "optional": {"debug_log": ("BOOLEAN", {"default": False, "tooltip": "Also prints the GPU time of every part, the peak VRAM and a GPU speed check."})},
+            "optional": {
+                "debug_log": ("BOOLEAN", {"default": False, "tooltip": "Also prints the GPU time of every part, the peak VRAM and a GPU speed check."}),
+                "low_ram": ("BOOLEAN", {"default": False, "tooltip": "Turn on for long or high-resolution videos that fill your RAM. Finished frames wait in a temporary file on disk instead of in RAM. "
+                                        "The result is identical, only slightly slower. Needs a fast SSD with enough free space: about 64 GB per minute at 1440x2560 and 24 fps. The file is deleted automatically."}),
+            },
         }
 
     RETURN_TYPES = ("IMAGE",)
@@ -73,7 +81,7 @@ class RelayVSRPlusDecode:
     DESCRIPTION = "Replaces ComfyUI's VSR Decode, with an optional downscale. Follows the mode chosen in RelayVSR Plus Conditioning. Scale 1 skips the downscale."
 
     @torch.inference_mode()
-    def decode_resize(self, vae, samples, images, detail, scale, method, resize_device, debug_log=False):
+    def decode_resize(self, vae, samples, images, detail, scale, method, resize_device, debug_log=False, low_ram=False):
         import comfy.model_management as mm
         import comfy.utils
         from comfy.ldm.wan.model_vsr import relay_keyframes, relay_latent_size
@@ -106,6 +114,7 @@ class RelayVSRPlusDecode:
         resize = (th, tw) != (h, w)
         rdev = torch.device(resize_device) if resize else device
         plan = HighQualityDownscale(h, w, th, tw, method, rdev) if method in METHODS and resize else None
+        store = _DiskFrames((n, th, tw, 3)) if low_ram else None        # before anything slow: it checks the free space
         base = method.split("_")[0]
         options = {} if base == "area" else {"align_corners": False, "antialias": method.endswith("_antialias")}
         # Flash activations as native estimates them, plus the full-size buffers of one frame
@@ -129,7 +138,7 @@ class RelayVSRPlusDecode:
         windows = flash_core.FAST if steady else WIDE
         dec = StabilizedDecoder(flash, latents, images, refs, detail, device, dtype, profile=debug_log, reducer=reducer, windows=windows)
         frames = (dec.frames if steady else dec.plain)(mm.throw_exception_if_processing_interrupted)
-        output = torch.empty((n, th, tw, 3), dtype=torch.float32, device="cpu")
+        output = store or torch.empty((n, th, tw, 3), dtype=torch.float32, device="cpu")
         bar = comfy.utils.ProgressBar(n)
         trange = getattr(comfy.utils, "model_trange", None)
         if trange is None:
@@ -146,8 +155,12 @@ class RelayVSRPlusDecode:
                     writer.write(output[i], frame)
                     bar.update(1)
                     console.update(1)
+            if store is not None:
+                output = store.images()
         finally:
             motion.clear()
+            if store is not None:
+                store.close()
         self._report(dec, n, refs, mode, time.perf_counter() - started, loaded, device)
         return (output,)
 
@@ -181,6 +194,49 @@ class RelayVSRPlusDecode:
             part = [sorted(flash[a:a + q])[q // 2] for a in (0, q, 2 * q, 3 * q)]
             print(f"{tag} GPU speed check, median ms per Flash call in each quarter of the run: "
                   + " / ".join(f"{p:.0f}" for p in part) + f"; slowest {max(flash):.0f}", flush=True)
+
+
+class _DiskFrames:
+    """The finished video in a temporary file. Frames are written like to any file, so they never fill the RAM of ComfyUI;
+    images() then maps the file as an ordinary IMAGE batch that is read from disk piece by piece. The system removes the file
+    as soon as nothing uses it any more, also after a crash."""
+    dtype, device = torch.float32, torch.device("cpu")          # what ComfyUI's HostWriter asks of its target
+
+    def __init__(self, shape):
+        import folder_paths
+        self.shape, self.frame = shape, 4 * shape[1] * shape[2] * shape[3]
+        self.size = shape[0] * self.frame
+        folder = folder_paths.get_temp_directory()
+        os.makedirs(folder, exist_ok=True)
+        free = shutil.disk_usage(folder).free
+        if free < self.size + 2 ** 30:
+            raise RuntimeError(f"low_ram needs {(self.size + 2 ** 30) / 2 ** 30:.0f} GB of free space in {folder}, there are only {free / 2 ** 30:.0f} GB. "
+                               "Free some space, use a smaller scale, start ComfyUI with --temp-directory on another drive, or turn low_ram off.")
+        self.file = tempfile.TemporaryFile(prefix="relayvsr_plus_", dir=folder, buffering=0)
+
+    @staticmethod
+    def element_size():
+        return 4
+
+    def __getitem__(self, i):
+        return _DiskFrame(self.file, i * self.frame)
+
+    def images(self):
+        return torch.frombuffer(mmap.mmap(self.file.fileno(), self.size), dtype=torch.float32).view(self.shape)
+
+    def close(self):
+        self.file.close()
+
+
+class _DiskFrame:
+    def __init__(self, file, offset):
+        self.file, self.offset = file, offset
+
+    def copy_(self, src):
+        data = memoryview(src.cpu().contiguous().numpy()).cast("B")
+        self.file.seek(self.offset)
+        while len(data):                                        # one call may write less than asked
+            data = data[self.file.write(data):]
 
 
 class _PlainWriter:

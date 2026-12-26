@@ -238,7 +238,7 @@ class StabilizedDecoder:
                 part = new[q:q + TILE_BATCH]
                 _, hist = decode(before, part, [None] * self.depth)
                 kept.update((boxes[c], cut(hist, d)) for d, c in enumerate(part))
-        total = torch.zeros(self.th * self.tw, 1, device=self.device)
+        total = torch.zeros(self.th * self.tw, 1, dtype=torch.int64, device=self.device)
         mix, keep = None, {}
         for q in range(0, n, TILE_BATCH):
             picks = list(range(q, min(q + TILE_BATCH, n)))
@@ -250,12 +250,12 @@ class StabilizedDecoder:
             out, hist = decode(x, picks, past)
             keep.update((boxes[c], cut(hist, d)) for d, c in enumerate(picks))
             if mix is None:
-                mix = torch.zeros(self.th * self.tw, out.shape[-1], device=self.device)
-            mix.index_add_(0, flat, out.reshape(m * area, -1).float() * w_)
-            total.index_add_(0, flat, w_)
-        mix = fc.picture((mix / total.clamp_min(1e-6))[None], self.th, self.tw)
-        cover = torch.zeros(self.th * self.tw, device=self.device).index_add_(0, index.reshape(-1), reach.reshape(-1))
-        cover = cover.clamp(max=1).view(1, 1, self.th, self.tw)                      # 0 on the outermost tokens of a tile
+                mix = torch.zeros(self.th * self.tw, out.shape[-1], dtype=torch.int64, device=self.device)
+            mix.index_add_(0, flat, mo.fixed_point(out.reshape(m * area, -1).float() * w_))
+            total.index_add_(0, flat, mo.fixed_point(w_))
+        mix = fc.picture((mix.float() / total.float().clamp_min(1e-6 * mo.FIXED))[None], self.th, self.tw)
+        cover = torch.zeros(self.th * self.tw, dtype=torch.int64, device=self.device).index_add_(0, index.reshape(-1), mo.fixed_point(reach.reshape(-1)))
+        cover = (cover.float() / mo.FIXED).clamp(max=1).view(1, 1, self.th, self.tw)                      # 0 on the outermost tokens of a tile
         cover = F.interpolate(cover, scale_factor=st, mode="bilinear", align_corners=False)
         return torch.lerp(res, self.reducer(mix) if self.reducer else mix, self._grow((1 - va) * cover)), keep
 

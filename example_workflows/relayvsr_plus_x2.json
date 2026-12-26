@@ -511,6 +511,7 @@
     1,
     "spline36",
     "cuda",
+    false,
     false
    ],
    "widgets_values_named": {
@@ -518,7 +519,8 @@
     "scale": 1,
     "method": "spline36",
     "resize_device": "cuda",
-    "debug_log": false
+    "debug_log": false,
+    "low_ram": false
    }
   }
  ],

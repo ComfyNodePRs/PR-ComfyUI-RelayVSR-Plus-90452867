@@ -12,7 +12,13 @@ import torch
 import torch.nn.functional as F
 
 _KERNELS, _GRIDS, _CONSTS, _BANDS = {}, {}, {}, {}
+FIXED = 2.0 ** 40
 BAND = 768               # pictures up to this side are blurred by a matrix product, larger ones by a convolution
+
+
+def fixed_point(x):
+    """A GPU adds many numbers in no fixed order. Whole numbers give the same sum in every order, so every run gives the same video."""
+    return (x.float() * FIXED).round_().to(torch.int64)          # a power of two: nothing is lost in float32
 
 
 def clear():
@@ -48,7 +54,8 @@ def _band(n, sigma, like):
         d = torch.arange(-r, r + 1, device=like.device)
         k = torch.exp(-d.to(like.dtype) ** 2 / (2 * sigma * sigma))
         at = (torch.arange(n, device=like.device)[:, None] + d).clamp(0, n - 1)
-        _BANDS[key] = torch.zeros(n, n, device=like.device, dtype=like.dtype).scatter_add_(1, at, (k / k.sum()).expand(n, -1))
+        band = torch.zeros(n, n, device=like.device, dtype=torch.int64).scatter_add_(1, at, fixed_point(k / k.sum()).expand(n, -1))
+        _BANDS[key] = (band.to(torch.float64) / FIXED).to(like.dtype)
     return _BANDS[key]
 
 
