@@ -2,7 +2,7 @@
 from .conditioning import RelayVSRPlusConditioning
 from .decode import RelayVSRPlusDecode
 
-__version__ = "1.2.0-beta"
+__version__ = "1.2.0"
 NODE_CLASS_MAPPINGS = {
     "RelayVSRPlusConditioning": RelayVSRPlusConditioning,
     "RelayVSRPlusDecode": RelayVSRPlusDecode,
