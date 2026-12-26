@@ -46,6 +46,7 @@
 
 - **`fast`** works like the native nodes: 1 keyframe every 15 frames, same pulse, quicker decode.
 - **`steady`** uses 1 keyframe every 7 frames and makes the detail follow the motion. This **reduces** the pulse but does not remove it, and it does not make the video sharper.
+- **Both modes pick better keyframes:** if the frame right before or after is clearly sharper in your video, that one is used instead. A soft keyframe makes all the frames around it soft, which is common in compressed videos. Always use both Plus nodes together, because the native VSR Decode does not know about the moved keyframes.
 
 > ⚠️ **`steady` is much slower**,
 
